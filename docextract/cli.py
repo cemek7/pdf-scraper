@@ -9,13 +9,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Extract local PDF documents")
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("--ocr", choices=["auto", "always", "never"], default="auto")
+    parser.add_argument("--lang", default="eng")
     args = parser.parse_args(argv)
     failed = False
     args.output.mkdir(parents=True, exist_ok=True)
     for index, source in enumerate(args.inputs, 1):
         target = args.output / f"{index:04d}-{source.stem}"
         try:
-            result = extract(source, target)
+            result = extract(source, target, ocr=args.ocr, lang=args.lang)
             (target / "document.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
             (target / "document.md").write_text("\n\n".join(
                 f"## Page {p['page']}\n\n{p['text']}" for p in result["pages"]), encoding="utf-8")
