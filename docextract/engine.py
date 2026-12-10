@@ -4,12 +4,29 @@ from pathlib import Path
 import pdfplumber
 from pypdf import PdfReader
 
-def extract(source, output, *, max_bytes=50_000_000, max_pages=500):
+def extract(source, output, *, max_bytes=50_000_000, max_pages=500, ocr="auto", lang="eng"):
     source, output = Path(source), Path(output)
     with source.open("rb") as stream:
         data = stream.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError("PDF exceeds input size limit")
+    if ocr not in {"auto", "always", "never"}:
+        raise ValueError("Invalid OCR mode")
+    if source.suffix.lower() in {".png", ".jpg", ".jpeg", ".tif", ".tiff"}:
+        if ocr == "never":
+            raise ValueError("Image input requires OCR")
+        from .ocr import image_pages
+        output.mkdir(parents=True, exist_ok=False)
+        result = {"schema_version": 1, "source": source.name,
+                  "sha256": hashlib.sha256(data).hexdigest(), "metadata": {},
+                  "pages": [], "warnings": []}
+        for number, recognized in enumerate(image_pages(data, lang=lang, max_pages=max_pages), 1):
+            result["pages"].append({"page": number, "text": recognized["text"],
+                "native_text": "", "text_source": "ocr", "ocr": recognized,
+                "tables": [], "images": [],
+                "warnings": ["OCR returned no text"] if not recognized["text"] else []})
+        result["status"] = "partial" if any(p["warnings"] for p in result["pages"]) else "complete"
+        return result
     import io
     reader = PdfReader(io.BytesIO(data))
     if reader.is_encrypted:
@@ -35,8 +52,24 @@ def extract(source, output, *, max_bytes=50_000_000, max_pages=500):
                     record[key] = operation()
                 except Exception as exc:
                     record["warnings"].append(f"{key}: {type(exc).__name__}")
+            record["native_text"] = record["text"]
+            record["text_source"] = "native"
+            if ocr == "always" or (ocr == "auto" and (not record["text"].strip() or (len(record["text"].strip()) < 20 and bool(layout_page.images)))):
+                try:
+                    from .ocr import pdf_page
+                    recognized = pdf_page(data, number - 1, lang=lang)
+                    record["ocr"] = recognized
+                    if recognized["text"].strip():
+                        record["text"] = recognized["text"]
+                        record["text_source"] = "ocr"
+                        if recognized["mean_confidence"] < 60:
+                            record["warnings"].append("Low mean OCR confidence; review required")
+                    else:
+                        record["warnings"].append("OCR returned no text")
+                except Exception as exc:
+                    record["warnings"].append(f"OCR unavailable or failed: {type(exc).__name__}")
             if not record["text"].strip():
-                record["warnings"].append("No native text; OCR may be required")
+                record["warnings"].append("No text extracted")
             try:
                 for image in page.images:
                     payload = image.data
